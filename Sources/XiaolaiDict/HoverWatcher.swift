@@ -27,6 +27,10 @@ final class HoverWatcher {
     let reader: HoverReader
     private let policy: @MainActor () -> HoverPolicy
     private let screens: () -> [ScreenMetrics]
+    private let pointer: () -> UpPoint
+    private let heldModifiers: () -> Set<HoverModifier>
+    typealias Read = @MainActor (CGPoint, Set<HoverModifier>, Bool, Duration) async -> HoverReader.Outcome
+    private let readOverride: Read?
 
     private var monitors: [Any] = []
     private var pending: DispatchWorkItem?
@@ -35,6 +39,7 @@ final class HoverWatcher {
     /// One read at a time. A second while the first is still going would queue captures behind
     /// each other, and two simultaneous screen captures deadlock.
     private var inFlight: Task<Void, Never>?
+    private var revision: UInt64 = 0
 
     /// A word the reader rested on, with where they rested — so the panel opens under the pointer.
     var onWord: (@MainActor (Selection, UpPoint) -> Void)?
@@ -42,10 +47,16 @@ final class HoverWatcher {
     init(
         policy: @escaping @MainActor () -> HoverPolicy = { .shipped },
         pause: @escaping @MainActor () -> HoverPause = { HoverPause() },
-        screens: @escaping () -> [ScreenMetrics] = { NSScreen.screens.map(ScreenMetrics.init) }
+        screens: @escaping () -> [ScreenMetrics] = { NSScreen.screens.map(ScreenMetrics.init) },
+        pointer: @escaping () -> UpPoint = { UpPoint(NSEvent.mouseLocation) },
+        heldModifiers: @escaping () -> Set<HoverModifier> = { HoverWatcher.modifiers(of: NSEvent.modifierFlags) },
+        read: Read? = nil
     ) {
         self.policy = policy
         self.screens = screens
+        self.pointer = pointer
+        self.heldModifiers = heldModifiers
+        self.readOverride = read
         // **Forwarded, not defaulted.** This built `HoverReader(policy:)` and left the reader's
         // pause on its own default — `{ HoverPause() }`, a fresh never-paused value per call — so
         // `.paused` could not fire however long the reader paused for. The gate was written, the
@@ -57,6 +68,7 @@ final class HoverWatcher {
     /// rather than by reading this file.
     private var gestures = GestureRecogniser()
     var isWatching: Bool { !monitors.isEmpty }
+    var isReading: Bool { inFlight != nil }
 
     func start() {
         guard monitors.isEmpty else { return }
@@ -99,17 +111,18 @@ final class HoverWatcher {
         // stopped makes the first press after a restart invisible, and a half-finished pair from
         // minutes ago can complete against an unrelated press.
         gestures.reset()
+        revision &+= 1
         pending?.cancel()
         pending = nil
         inFlight?.cancel()
-        inFlight = nil
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
     }
 
-    private func pointerChanged() {
-        let now = UpPoint(NSEvent.mouseLocation)
+    func pointerChanged() {
+        let now = pointer()
         if Self.hasMoved(from: lastSeen, to: now) {
+            revision &+= 1
             lastSeen = now
             restingSince = ContinuousClock.now
         }
@@ -129,12 +142,14 @@ final class HoverWatcher {
     /// pointer where they want it and pressed a key to say so, and `pointerStillFor` is measured
     /// from `restingSince` either way — so waiting again would only add latency to a gesture that
     /// has already stated its intent.
-    private func otherInput() {
+    func otherInput() {
+        revision &+= 1
         _ = gestures.saw(.otherInput, gesture: policy().gesture, modifier: policy().modifier)
     }
 
     private func modifiersChanged(_ event: NSEvent) {
         let policy = policy()
+        if policy.gesture == .hold { revision &+= 1 }
         let asked = gestures.saw(
             .modifiers(Self.modifiers(of: event.modifierFlags), at: event.timestamp),
             gesture: policy.gesture, modifier: policy.modifier)
@@ -146,24 +161,45 @@ final class HoverWatcher {
         check(tappedTwice: true)
     }
 
-    private func check(tappedTwice tapped: Bool = false) {
+    func check(tappedTwice tapped: Bool = false) {
         guard inFlight == nil else { return }
         guard let height = Self.primaryHeight(among: screens()) else {
             log.error("hover: no display to measure from")
             return
         }
-        let at = UpPoint(NSEvent.mouseLocation)
-        let held = Self.modifiers(of: NSEvent.modifierFlags)
+        let at = pointer()
+        let held = heldModifiers()
         let resting = ContinuousClock.now - restingSince
+        let requestedRevision = revision
 
         inFlight = Task { [weak self] in
             guard let self else { return }
-            defer { self.inFlight = nil }
+            var superseded = false
+            defer {
+                self.inFlight = nil
+                // A settle check may have arrived while this read held the slot. Give the latest
+                // resting pointer its own lookup after discarding the old result.
+                if superseded, self.isWatching { self.pointerChanged() }
+            }
             // `.cg` here is the y-**down** Accessibility point the reader works in, produced by the
             // one explicit conversion on the line above. The two spaces are only ever bridged here.
-            let outcome = await self.reader.read(
-                at: at.flipped(aboutPrimaryHeight: height).cg, modifiersHeld: held,
-                tappedTwice: tapped, pointerStillFor: resting)
+            let point = at.flipped(aboutPrimaryHeight: height).cg
+            let outcome: HoverReader.Outcome
+            if let read = self.readOverride {
+                outcome = await read(point, held, tapped, resting)
+            } else {
+                outcome = await self.reader.read(
+                    at: point, modifiersHeld: held, tappedTwice: tapped, pointerStillFor: resting)
+            }
+            guard !Task.isCancelled,
+                  requestedRevision == self.revision,
+                  !Self.hasMoved(from: at, to: self.pointer()),
+                  tapped || self.heldModifiers() == held
+            else {
+                superseded = true
+                self.reader.lastLookedUp = nil
+                return
+            }
             switch outcome {
             case .selection(let selection):
                 self.onWord?(selection, at)

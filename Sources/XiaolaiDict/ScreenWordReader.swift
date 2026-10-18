@@ -228,27 +228,54 @@ enum ScreenWordReader {
 
     // MARK: - bounds scan
 
-    /// One AX call per word, hence the cap: past it, OCR is the cheaper answer.
+    /// The AX call budget, shared by range pruning and the final word boxes.
     static let maximumScannedWords = 120
 
     private static func boundsScan(_ element: AXUIElement, at point: CGPoint) -> WordAtPoint? {
         guard let text = copy(element, kAXValueAttribute) as? String, !text.isEmpty else { return nil }
+        return boundsScan(in: text, at: point) { range in
+            rect(param(element, kAXBoundsForRangeParameterizedAttribute,
+                       value(CFRange(location: range.location, length: range.length))))
+        }
+    }
+
+    /// Search range boxes before individual words. Chromium can expose an entire wrapped paragraph
+    /// as one element; refusing paragraphs over 120 words sent ordinary article text through OCR.
+    /// The boxes prune distant halves, while the final word box still has to meet the pointer.
+    static func boundsScan(
+        in text: String, at point: CGPoint, bounds: (NSRange) -> CGRect?
+    ) -> WordAtPoint? {
         let words = TextSegmenter.wordRanges(in: text)
-        guard words.count <= maximumScannedWords else { return nil }
+        guard !words.isEmpty else { return nil }
+        let ranges = words.map { NSRange($0, in: text) }
+        var remaining = maximumScannedWords
         var best: (offset: Int, distance: CGFloat)?
-        for word in words {
-            let location = text.utf16.distance(from: text.startIndex, to: word.lowerBound)
-            let length = text.utf16.distance(from: word.lowerBound, to: word.upperBound)
-            guard let box = rect(param(
-                    element, kAXBoundsForRangeParameterizedAttribute,
-                    value(CFRange(location: location, length: length)))),
+        func search(_ indices: Range<Int>) {
+            guard !indices.isEmpty, remaining > 0 else { return }
+            let first = ranges[indices.lowerBound]
+            let last = ranges[indices.upperBound - 1]
+            remaining -= 1
+            guard let box = bounds(NSRange(
+                    location: first.location, length: NSMaxRange(last) - first.location)),
                   !box.isEmpty,
                   let distance = HitTolerance.distance(from: point, to: box)
-            else { continue }
+            else { return }
+            if indices.count > 1 {
+                let middle = indices.lowerBound + indices.count / 2
+                search(indices.lowerBound..<middle)
+                search(middle..<indices.upperBound)
+                return
+            }
             // Follow the pointer inside the word, so CJK re-segmentation lands on the right character.
             let within = CaptureGeometry.characterIndex(
-                at: point.x, across: box.minX...box.maxX, count: length)
-            if best.map({ distance < $0.distance }) ?? true { best = (location + within, distance) }
+                at: point.x, across: box.minX...box.maxX, count: first.length)
+            if best.map({ distance < $0.distance }) ?? true { best = (first.location + within, distance) }
+        }
+        if ranges.count <= maximumScannedWords {
+            // Keep the existing path for providers that only implement individual word bounds.
+            for index in ranges.indices { search(index..<(index + 1)) }
+        } else {
+            search(ranges.indices)
         }
         return best.flatMap { TextSegmenter.word(in: text, utf16Offset: $0.offset) }
     }
