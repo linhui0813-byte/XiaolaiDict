@@ -153,6 +153,18 @@ struct LookupRunnerTests {
         #expect(presentation.request == ticket.number)
     }
 
+    @Test func theFirstDefinitionsAlreadyNameTheirPrimaryDictionary() async throws {
+        let panel = RecordingPanel()
+        let runner = LookupRunner(
+            client: DictionaryClient(connect: { [entry = Self.twoSenses] _ in AnswersWith(entry: entry) }, fallback: { _ in nil }),
+            panel: panel, selector: SupersedingSelector(panel: panel))
+        _ = await runner.run(Self.selection, near: .zero, requestedAt: .now, ticket: panel.newRequest())
+        let first = try #require(panel.updates.first)
+        guard case .lookup(let lookup) = first else { Issue.record("No lookup"); return }
+        #expect(lookup.primaryEntry == PanelSelection.identity(of: Self.twoSenses))
+        #expect(lookup.sense == nil, "This assertion must cover the definitions before sense selection")
+    }
+
     private static var twoSenses: DictionaryEntry {
         DictionaryEntry(
             dictionary: DictionaryIdentity(name: "New Oxford American Dictionary", identifier: "com.apple.dictionary.NOAD", version: "1.0"),

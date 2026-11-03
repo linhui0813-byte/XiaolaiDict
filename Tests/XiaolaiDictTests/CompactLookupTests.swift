@@ -54,6 +54,20 @@ struct CompactLookupTests {
         }
     }
 
+    @Test func contextStatusSeparatesPendingSuggestionsAndAbstentions() {
+        let guess = sense("guess", "点击", standing: .proposed)
+        #expect(CompactLookupSummary(card: card(.sense(guess), alternatives: [])).contextStatus == .suggested)
+        #expect(CompactLookupSummary(card: card(.ambiguous(guess, among: 2), alternatives: [])).contextStatus == .ambiguous)
+        #expect(CompactLookupSummary(card: card(.undecided(reason: nil), alternatives: [guess])).contextStatus == .checking)
+        #expect(CompactLookupSummary(card: card(.undecided(reason: "No suitable sense"), alternatives: [guess])).contextStatus == .unresolved)
+        let missing = LookupCard(term: "Click", heading: "click", partOfSpeech: "verb",
+                                 pronunciation: nil, answer: .undecided(reason: nil),
+                                 sentence: nil, alternatives: [guess])
+        #expect(CompactLookupSummary(card: missing).contextStatus == .missing)
+        let confirmed = sense("confirmed", "点击", standing: .confirmed(.reader))
+        #expect(CompactLookupSummary(card: card(.sense(confirmed), alternatives: [])).contextStatus == nil)
+    }
+
     @Test func duplicateDefinitionsLeaveRoomForDistinctPartsOfSpeech() {
         let original = card(.undecided(reason: nil), alternatives: [
             sense("empty", "  "), sense("a", "继续", partOfSpeech: "transitive verb"),

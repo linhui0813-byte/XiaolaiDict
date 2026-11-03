@@ -7,6 +7,11 @@ import XiaolaiDictCore
 struct CompactLookupSummary: Equatable {
     let senses: [SensePresentation]
     let isUncertain: Bool
+    let contextStatus: ContextStatus?
+
+    enum ContextStatus: Equatable {
+        case checking, suggested, ambiguous, missing, unresolved
+    }
 
     init(card: LookupCard) {
         let first: [SensePresentation]
@@ -21,6 +26,20 @@ struct CompactLookupSummary: Equatable {
                     partOfSpeech: PartOfSpeechLabel.compact(sense.partOfSpeech),
                     label: sense.label.trimmingCharacters(in: .whitespacesAndNewlines))).inserted
         }.prefix(Token.Panel.compactMeaningLimit))
+        switch card.answer {
+        case .sense:
+            contextStatus = card.isHypothesis ? .suggested : nil
+        case .ambiguous:
+            contextStatus = .ambiguous
+        case .undecided(let reason):
+            if card.sentence?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
+                contextStatus = senses.isEmpty ? nil : .missing
+            } else {
+                contextStatus = senses.isEmpty ? nil : (reason == nil ? .checking : .unresolved)
+            }
+        default:
+            contextStatus = nil
+        }
         switch card.answer {
         case .ambiguous: isUncertain = true
         case .sense: isUncertain = card.isHypothesis
@@ -169,6 +188,17 @@ struct CompactLookupCardView: View {
     }
 
     @ViewBuilder
+    private func contextLabel(_ status: CompactLookupSummary.ContextStatus) -> some View {
+        switch status {
+        case .checking: Text("Checking context…")
+        case .suggested: Text("Suggested meaning in context")
+        case .ambiguous: Text("Several meanings fit this context")
+        case .missing: Text("No surrounding text captured")
+        case .unresolved: Text("Could not choose a meaning in this context")
+        }
+    }
+
+    @ViewBuilder
     private var meanings: some View {
         if !summary.senses.isEmpty {
             VStack(alignment: .leading, spacing: scale.space.stack) {
@@ -185,8 +215,8 @@ struct CompactLookupCardView: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                if summary.isUncertain {
-                    Text("Meaning in context is uncertain")
+                if let status = summary.contextStatus {
+                    contextLabel(status)
                         .font(.system(size: scale.text.small))
                         .foregroundStyle(.secondary)
                 }

@@ -288,6 +288,9 @@
     "Check again" : {
 
     },
+    "Checking context…" : {
+
+    },
     "Checking…" : {
       "comment" : "While the permissions are being probed"
     },
@@ -350,6 +353,9 @@
 
     },
     "Copy translation" : {
+
+    },
+    "Could not choose a meaning in this context" : {
 
     },
     "DeepSeek API" : {
@@ -694,6 +700,9 @@
     "No shortcut is registered, so selections can be looked up from the menu only." : {
 
     },
+    "No surrounding text captured" : {
+
+    },
     "No voice is installed for this language." : {
 
     },
@@ -983,6 +992,9 @@
     "Settings…" : {
 
     },
+    "Several meanings fit this context" : {
+
+    },
     "Several senses fit this sentence equally well." : {
       "comment" : "Shown on the lookup card when two senses cannot be separated"
     },
@@ -1088,6 +1100,9 @@
       }
     },
     "Suggested" : {
+
+    },
+    "Suggested meaning in context" : {
 
     },
     "Switching dictionaries starts study over." : {

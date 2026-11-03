@@ -116,6 +116,17 @@ final class LookupRunner {
         case .none, .notAsked:
             break
         }
+        let entries: [DictionaryEntry]
+        if case .entries(let found, _) = outcome {
+            entries = Array(found)
+        } else {
+            entries = []
+        }
+        // Choose the displayed dictionary before publishing any definitions. Otherwise the
+        // service's first entry flashes while the contextual choice belongs to another entry.
+        let chosenPrimary = primary()
+        presentation.primaryEntry = chosenPrimary.entries(among: entries).first
+            .map { PanelSelection.identity(of: $0) }
         presentation.outcome = outcome
         panel.update(.lookup(presentation), for: ticket)
 
@@ -129,12 +140,6 @@ final class LookupRunner {
         // first would add its time to the mark for nothing.
         // `let`, so it can travel into the group's child. A `var` captured by a sending closure is
         // refused — correctly: the compiler cannot know the actor will not write it again.
-        let entries: [DictionaryEntry]
-        if case .entries(let found, _) = outcome {
-            entries = Array(found)
-        } else {
-            entries = []
-        }
         // **The phrase's own entries, for the selector to choose against.** Not merged into `entries`:
         // that list is what the card draws and what `primaryEntry` is chosen from, and a phrase's entry
         // appearing there would put *take something into account* in the reader's dictionary switcher as
@@ -153,14 +158,6 @@ final class LookupRunner {
             // used to contribute nothing at all.
             return hits.flatMap(\.entries)
         }()
-        // Built here rather than inside the `async let`: the closure that reads the reader's chosen
-        // dictionary belongs to this actor and must not travel with the work.
-        let chosenPrimary = primary()
-        // **Which entry the card opens on.** Set here, from the same `PrimaryDictionary` the
-        // resolver is built with, so the dictionary shown and the dictionary whose sense is
-        // resolved and recorded cannot be different ones.
-        presentation.primaryEntry = chosenPrimary.entries(among: entries).first
-            .map { PanelSelection.identity(of: $0) }
         let resolver = SenseResolver(primary: chosenPrimary, selector: selector)
         let partOfSpeech = Lemmatizer.partOfSpeech(
             of: selection.text, in: selection.sentence, at: selection.rangeInSentence)
