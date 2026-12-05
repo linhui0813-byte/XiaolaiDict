@@ -90,7 +90,7 @@ final class HoverWatcher {
                     // window; without this they read as the gesture and the reader gets a lookup
                     // for editing text.
                     else if !isMovement { self?.otherInput() }
-                    if isFlags || isMovement { self?.pointerChanged() }
+                    if isFlags || isMovement { self?.pointerChanged(scheduleEvenIfStill: isFlags) }
                 }
             }) else {
                 // **A partial install is a failure.** One surviving token makes `isWatching` true,
@@ -119,15 +119,17 @@ final class HoverWatcher {
         monitors.removeAll()
     }
 
-    func pointerChanged() {
+    func pointerChanged(scheduleEvenIfStill: Bool = false) {
         let now = pointer()
         if Self.hasMoved(from: lastSeen, to: now) {
             revision &+= 1
             lastSeen = now
             restingSince = ContinuousClock.now
+        } else if !scheduleEvenIfStill {
+            return
         }
-        // Rescheduled on every event rather than run on every event: the check happens once the
-        // pointer has been still for the settle interval, however many events arrived meanwhile.
+        // Movement within the rest tolerance does not postpone a scheduled lookup. A modifier
+        // change can still request a check when the pointer is already resting on the word.
         pending?.cancel()
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.check() } }
         pending = work
@@ -179,7 +181,7 @@ final class HoverWatcher {
                 self.inFlight = nil
                 // A settle check may have arrived while this read held the slot. Give the latest
                 // resting pointer its own lookup after discarding the old result.
-                if superseded, self.isWatching { self.pointerChanged() }
+                if superseded, self.isWatching { self.pointerChanged(scheduleEvenIfStill: true) }
             }
             // `.cg` here is the y-**down** Accessibility point the reader works in, produced by the
             // one explicit conversion on the line above. The two spaces are only ever bridged here.

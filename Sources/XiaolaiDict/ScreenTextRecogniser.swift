@@ -382,20 +382,16 @@ final class ScreenTextRecogniser: Sendable {
     }
 
     private func recognise(_ image: CGImage) throws -> [RecognisedLine] {
-        let request = VNRecognizeTextRequest()
-        // `.fast` is 10× quicker and truncates words — "rendipity", "repa". For a dictionary a
-        // wrong word is worse than a miss.
-        request.recognitionLevel = .accurate
-        // A dictionary exists for the rare words, and language correction "fixes" them into
-        // common ones.
-        request.usesLanguageCorrection = false
-        // **Never pin the language — detect it.** Pinned `en-US` reads Chinese as Latin garbage;
-        // pinned `zh-Hans` reads Latin at confidence 0.5, turning terminal text into "exthdt6n6"
-        // and ASCII punctuation into fullwidth forms, and misreads 今天 as 念天. Detection reads
-        // both at 1.0 — and is faster (524 ms against 1171 ms on the same image).
-        request.automaticallyDetectsLanguage = true
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? []).compactMap { observation in
+        let observations = try Self.withRecognitionFallback { level in
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = level
+            // Language correction can turn an unfamiliar dictionary word into a common one.
+            request.usesLanguageCorrection = false
+            request.automaticallyDetectsLanguage = true
+            try VNImageRequestHandler(cgImage: image).perform([request])
+            return request.results ?? []
+        }
+        return observations.compactMap { observation in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             let text = candidate.string
             // **Runs, not tokeniser words, because that is the granularity Vision has.** Asked for
@@ -413,6 +409,19 @@ final class ScreenTextRecogniser: Sendable {
             return RecognisedLine(
                 text: text, box: CaptureGeometry.flippedFromVision(observation.boundingBox),
                 runs: runs, confidence: Double(candidate.confidence))
+        }
+    }
+
+    static func withRecognitionFallback<Result>(
+        _ recognise: (VNRequestTextRecognitionLevel) throws -> Result
+    ) throws -> Result {
+        do {
+            return try recognise(.accurate)
+        } catch let error as NSError where error.domain == "TextRecognition.CRImageReaderError" && error.code == 1 {
+            // Vision can stop loading the accurate model in a long-running macOS 27 process.
+            // The fast model can still read the same capture. Retry once within the hover deadline.
+            try Task.checkCancellation()
+            return try recognise(.fast)
         }
     }
 }

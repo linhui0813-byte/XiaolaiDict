@@ -41,6 +41,26 @@ import XiaolaiDictCore
                visibleFrame: .init(x: 0, y: 0, width: 1000, height: 1000))]
     }
 
+    @Test func pointerDriftDoesNotPostponeTheSettledRead() async throws {
+        var pointer = UpPoint(x: 100, y: 200)
+        var readCount = 0
+        let watcher = HoverWatcher(screens: { screens }, pointer: { pointer }, heldModifiers: { [.option] },
+                                   read: { _, _, _, _ in
+                                       readCount += 1
+                                       return .quiet(.samePlace)
+                                   })
+        defer { watcher.stop() }
+
+        watcher.pointerChanged()
+        for step in 0..<20 {
+            try await Task.sleep(for: .milliseconds(20))
+            pointer = UpPoint(x: 100 + CGFloat(step % 2), y: 200)
+            watcher.pointerChanged()
+        }
+
+        #expect(readCount == 1)
+    }
+
     @Test func movedPointerDiscardsAnInFlightResult() async throws {
         let read = PendingRead()
         var pointer = UpPoint(x: 100, y: 200)

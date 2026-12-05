@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Vision
 import XiaolaiDictCore
 @testable import XiaolaiDict
 
@@ -137,5 +138,42 @@ struct ScreenTextRecogniserRunTests {
             appName: nil, bundleID: nil))
         #expect(read.word.word == "art", "got \(read.word.word)")
         #expect(read.word.sentence.text == text)
+    }
+}
+
+struct ScreenTextRecognitionFallbackTests {
+    @Test func engineFailureRetriesWithFastRecognition() throws {
+        var levels: [VNRequestTextRecognitionLevel] = []
+        let result = try ScreenTextRecogniser.withRecognitionFallback { level in
+            levels.append(level)
+            if level == .accurate {
+                throw NSError(domain: "TextRecognition.CRImageReaderError", code: 1)
+            }
+            return "resilient"
+        }
+        #expect(levels == [.accurate, .fast])
+        #expect(result == "resilient")
+    }
+
+    @Test func successfulAccurateRecognitionNeedsNoRetry() throws {
+        var levels: [VNRequestTextRecognitionLevel] = []
+        let result = try ScreenTextRecogniser.withRecognitionFallback { level in
+            levels.append(level)
+            return "resilient"
+        }
+        #expect(levels == [.accurate])
+        #expect(result == "resilient")
+    }
+
+    @Test func unrelatedRecognitionErrorIsPropagated() {
+        let failure = NSError(domain: "UnrelatedRecognitionError", code: 1)
+        var levels: [VNRequestTextRecognitionLevel] = []
+        #expect(throws: failure) {
+            try ScreenTextRecogniser.withRecognitionFallback { level in
+                levels.append(level)
+                throw failure
+            } as Void
+        }
+        #expect(levels == [.accurate])
     }
 }
